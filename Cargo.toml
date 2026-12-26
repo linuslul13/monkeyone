@@ -1,6 +1,6 @@
 [package]
 name = "monkeyone"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
 description = "MonkeyOne: tray app for OpenVPN and WireGuard"
 license = "AGPL-3.0-or-later"
@@ -53,8 +53,8 @@ depends = "$auto, ca-certificates, libxkbcommon0, libwayland-client0, libwayland
 # openvpn3-client is recommended, not required: not every release has it without
 # OpenVPN's own repository, and WireGuard works without it.
 recommends = "openvpn3-client, network-manager, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, mesa-vulkan-drivers, xdg-desktop-portal, gnome-keyring | kwalletmanager | keepassxc, xdg-utils"
+# Both would answer the password prompts of the same OpenVPN sessions
 conflicts = "openvpn3-indicator"
-replaces = "openvpn3-indicator"
 conf-files = ["/etc/xdg/autostart/monkeyone.desktop"]
 assets = [
     ["target/release/monkeyone", "usr/bin/monkeyone", "755"],

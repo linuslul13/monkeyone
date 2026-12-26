@@ -1,11 +1,11 @@
-//! Secret Service storage, attribute-compatible with the Python openvpn3-indicator:
-//! `application=openvpn3-indicator, config=<config object path>, key=<input label>`.
+//! Passwords in the Secret Service (GNOME Keyring, KWallet, KeePassXC):
+//! `application=monkeyone, config=<config object path>, key=<input label>`.
 
 use std::collections::HashMap;
 
 use secret_service::{EncryptionType, SecretService};
 
-use crate::model::{SECRET_APPLICATION, SECRET_DESCRIPTION};
+use crate::model::{APP_ID, APP_NAME, OLD_SECRET_APPLICATION};
 
 async fn service() -> anyhow::Result<SecretService<'static>> {
     Ok(SecretService::connect(EncryptionType::Dh).await?)
@@ -28,15 +28,15 @@ async fn load_inner(config: &str) -> anyhow::Result<HashMap<String, String>> {
     if col.is_locked().await? {
         col.unlock().await?;
     }
-    let items = col
-        .search_items(HashMap::from([("application", SECRET_APPLICATION), ("config", config)]))
-        .await?;
     let mut out = HashMap::new();
-    for item in items {
-        let attrs = item.get_attributes().await?;
-        if let Some(key) = attrs.get("key") {
-            if let Ok(secret) = item.get_secret().await {
-                out.insert(key.clone(), String::from_utf8_lossy(&secret).into_owned());
+    // What was saved under the current name wins.
+    for application in [OLD_SECRET_APPLICATION, APP_ID] {
+        for item in col.search_items(HashMap::from([("application", application), ("config", config)])).await? {
+            let attrs = item.get_attributes().await?;
+            if let Some(key) = attrs.get("key") {
+                if let Ok(secret) = item.get_secret().await {
+                    out.insert(key.clone(), String::from_utf8_lossy(&secret).into_owned());
+                }
             }
         }
     }
@@ -56,11 +56,11 @@ async fn store_inner(config: &str, values: &[(String, String)]) -> anyhow::Resul
         col.unlock().await?;
     }
     for (key, value) in values {
-        let label = format!("{SECRET_DESCRIPTION} {config} {key}");
+        let label = format!("{APP_NAME} {config} {key}");
         col.create_item(
             &label,
             HashMap::from([
-                ("application", SECRET_APPLICATION),
+                ("application", APP_ID),
                 ("config", config),
                 ("key", key.as_str()),
             ]),
@@ -86,9 +86,10 @@ async fn clear_inner(config: &str, keys: Option<&[String]>) -> anyhow::Result<()
     if col.is_locked().await? {
         col.unlock().await?;
     }
-    let items = col
-        .search_items(HashMap::from([("application", SECRET_APPLICATION), ("config", config)]))
-        .await?;
+    let mut items = Vec::new();
+    for application in [OLD_SECRET_APPLICATION, APP_ID] {
+        items.extend(col.search_items(HashMap::from([("application", application), ("config", config)])).await?);
+    }
     for item in items {
         let attrs = item.get_attributes().await?;
         let matches = match (keys, attrs.get("key")) {
@@ -101,4 +102,27 @@ async fn clear_inner(config: &str, keys: Option<&[String]>) -> anyhow::Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Needs an unlocked keyring: cargo test -- --ignored keyring
+    #[tokio::test]
+    #[ignore]
+    async fn keyring_reads_old_names_and_forgets_everything() {
+        let config = "/monkeyone/test";
+        let ss = service().await.unwrap();
+        let col = ss.get_default_collection().await.unwrap();
+        for (key, value) in [("Username", "old"), ("Password", "old")] {
+            let attributes = HashMap::from([("application", OLD_SECRET_APPLICATION), ("config", config), ("key", key)]);
+            col.create_item("test", attributes, value.as_bytes(), true, "text/plain").await.unwrap();
+        }
+        store(config, &[("Password".into(), "new".into())]).await;
+        let saved = load(config).await;
+        assert_eq!((saved["Username"].as_str(), saved["Password"].as_str()), ("old", "new"));
+        clear(config, None).await;
+        assert!(load(config).await.is_empty());
+    }
 }
