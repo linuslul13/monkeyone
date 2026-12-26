@@ -123,10 +123,12 @@ and Fedora. When `Cargo.toml` on `main` has a new version, it is released automa
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
 AGPL-3.0-or-later (see `LICENSE`). Includes the Inter font (SIL OFL 1.1, `assets/fonts/Inter-LICENSE.txt`).
+The packages contain the licenses of all Rust libraries in `THIRD-PARTY-LICENSES.txt`.
 
 OpenVPN® is a registered trademark of OpenVPN Inc. "WireGuard" is a registered trademark of Jason A. Donenfeld.
 MonkeyOne is an independent project and is not affiliated with either of them.

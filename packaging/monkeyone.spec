@@ -6,7 +6,7 @@ Release:        1%{?dist}
 Summary:        Tray app for OpenVPN and WireGuard tunnels
 
 # Code: AGPL-3.0-or-later; bundled Inter font: OFL-1.1; vendored crates: MIT/Apache-2.0 and others
-License:        AGPL-3.0-or-later AND OFL-1.1 AND MIT AND Apache-2.0
+License:        AGPL-3.0-or-later AND OFL-1.1 AND MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND CC0-1.0 AND CDLA-Permissive-2.0 AND ISC AND MPL-2.0 AND Unicode-3.0 AND Zlib
 URL:            https://github.com/linuslul13/monkeyone
 Source0:        %{name}-%{version}.tar.gz
 Source1:        %{name}-%{version}-vendor.tar.xz
@@ -15,6 +15,7 @@ ExclusiveArch:  x86_64 aarch64
 BuildRequires:  cargo >= 1.80
 BuildRequires:  rust >= 1.80
 BuildRequires:  gcc
+BuildRequires:  python3
 BuildRequires:  desktop-file-utils
 
 # OpenVPN3 D-Bus services. Not in Fedora itself (Copr: dsommers/openvpn3),
@@ -70,6 +71,7 @@ export CARGO_HOME=$PWD/.cargo-home
 # Keep the local build directory (user name, paths) out of the binary
 export RUSTFLAGS="${RUSTFLAGS:-} -Cdebuginfo=0 -Ccodegen-units=16 --remap-path-prefix=$PWD=/build/%{name}-%{version}"
 cargo build --release --offline --locked
+python3 packaging/licenses.py --offline
 
 %install
 install -Dm755 target/release/%{name} %{buildroot}%{_bindir}/%{name}
@@ -80,12 +82,14 @@ done
 install -Dm644 assets/%{name}.desktop %{buildroot}%{_datadir}/applications/%{name}.desktop
 install -Dm644 assets/%{name}-autostart.desktop %{buildroot}%{_sysconfdir}/xdg/autostart/%{name}.desktop
 install -Dm644 assets/fonts/Inter-LICENSE.txt %{buildroot}%{_licensedir}/%{name}/Inter-LICENSE.txt
+install -Dm644 target/THIRD-PARTY-LICENSES.txt %{buildroot}%{_licensedir}/%{name}/THIRD-PARTY-LICENSES.txt
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{name}.desktop
 
 %files
 %license %{_licensedir}/%{name}/Inter-LICENSE.txt
+%license %{_licensedir}/%{name}/THIRD-PARTY-LICENSES.txt
 %doc README.md
 %license LICENSE
 %{_bindir}/%{name}

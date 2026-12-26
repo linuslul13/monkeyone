@@ -31,7 +31,7 @@ jobs:
     # Oldest supported release, its glibc is the minimum for the package
     container: debian:12
     steps:
-      - run: apt-get update -q && apt-get install -yq --no-install-recommends ca-certificates curl gcc git libc6-dev dpkg-dev
+      - run: apt-get update -q && apt-get install -yq --no-install-recommends ca-certificates curl gcc git libc6-dev dpkg-dev python3
       - uses: actions/checkout@v7
       - name: Install Rust
         run: |

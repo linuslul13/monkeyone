@@ -41,6 +41,7 @@ opt-level = 3
 # Debian package: cargo deb --locked (packaging/build-deb.sh)
 [package.metadata.deb]
 name = "monkeyone"
+copyright = "2026 Linus"
 maintainer = "Linus <97615041+linuslul13@users.noreply.github.com>"
 section = "net"
 extended-description = """\
@@ -69,6 +70,8 @@ assets = [
     ["assets/icons/128x128/monkeyone.png", "usr/share/icons/hicolor/128x128/apps/monkeyone.png", "644"],
     ["assets/icons/256x256/monkeyone.png", "usr/share/icons/hicolor/256x256/apps/monkeyone.png", "644"],
     ["assets/fonts/Inter-LICENSE.txt", "usr/share/doc/monkeyone/Inter-LICENSE.txt", "644"],
+    ["LICENSE", "usr/share/doc/monkeyone/LICENSE", "644"],
+    ["target/THIRD-PARTY-LICENSES.txt", "usr/share/doc/monkeyone/THIRD-PARTY-LICENSES.txt", "644"],
     ["README.md", "usr/share/doc/monkeyone/README.md", "644"],
 ]
 
