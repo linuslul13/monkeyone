@@ -88,6 +88,8 @@ struct Backend {
     package: updates::Package,
     /// Version we already showed a notification for.
     update_announced: String,
+    /// The search was started by hand.
+    update_asked: bool,
     update_tx: UnboundedSender<UpdateEvent>,
 }
 
@@ -163,6 +165,7 @@ pub async fn run(files: Vec<PathBuf>, autoconnect: bool, mut cmd_rx: UnboundedRe
         update: Update::Unknown,
         package: tokio::task::spawn_blocking(updates::Package::detect).await.unwrap_or(updates::Package::Other),
         update_announced: String::new(),
+        update_asked: false,
         update_tx,
     };
 
@@ -1111,7 +1114,10 @@ impl Backend {
                 }
                 self.publish();
             }
-            Command::CheckForUpdate => self.check_for_update(),
+            Command::CheckForUpdate => {
+                self.update_asked = true;
+                self.check_for_update();
+            }
             Command::InstallUpdate => self.install_update(),
             Command::OpenReleasePage => {
                 if let Update::Manual { page, .. } | Update::Ready { page, .. } = &self.update {
@@ -1312,6 +1318,19 @@ impl Backend {
     }
 
     async fn on_update(&mut self, ev: UpdateEvent) {
+        // Someone who asked gets an answer in the log, too. The regular search stays quiet.
+        if let UpdateEvent::State(state) = &ev {
+            let answer = match state {
+                Update::Current => Some((LogLevel::Info, trf!("{APP_NAME} {APP_VERSION} ist aktuell", "{APP_NAME} {APP_VERSION} is up to date"))),
+                Update::Failed(e) => Some((LogLevel::Warn, trf!("Suche nach Updates fehlgeschlagen: {e}", "Checking for updates failed: {e}"))),
+                _ => None,
+            };
+            if let Some((level, text)) = answer {
+                if std::mem::take(&mut self.update_asked) {
+                    self.app_log(level, &text);
+                }
+            }
+        }
         match ev {
             // Still offline after a successful download: the package stays usable.
             UpdateEvent::State(Update::Failed(e)) if self.update.offer().is_some() => log::info!("Update check: {e}"),

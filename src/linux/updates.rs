@@ -109,7 +109,8 @@ impl Source {
             .call()
             .context(tr("GitHub ist nicht erreichbar", "GitHub is not reachable"))?;
         if response.status() == 404 {
-            return Ok(Update::Current); // nothing published yet
+            // Also the answer for a repository that is not public.
+            bail!("{}", tr("Auf GitHub ist kein öffentliches Release zu finden", "There is no public release on GitHub"));
         }
         if !response.status().is_success() {
             bail!("{}", trf!("GitHub antwortet mit {}", "GitHub answers with {}"; response.status()));
@@ -371,7 +372,8 @@ mod tests {
 
     #[test]
     fn stays_quiet_without_a_newer_release() {
-        assert_eq!(github("", String::new()).fetch(Package::Deb, |_| {}).unwrap(), Update::Current);
+        // No release, or a private repository: nobody knows whether this version is current.
+        assert!(github("", String::new()).fetch(Package::Deb, |_| {}).is_err());
         assert_eq!(github("v0.0.1", String::new()).fetch(Package::Deb, |_| {}).unwrap(), Update::Current);
         assert!(matches!(github("v9.0.0", good_sums()).fetch(Package::Other, |_| {}).unwrap(), Update::Manual { .. }));
     }

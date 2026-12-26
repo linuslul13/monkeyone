@@ -82,12 +82,13 @@ jobs:
           path: pkg
       - name: Install and start in ${{ matrix.image }}
         run: |
+          # The text comes from patches/iced_winit and shows that the package contains the patch
           if [ "${{ matrix.kind }}" = deb ]; then
             cmd='apt-get update -q && apt-get install -yq --no-install-recommends /pkg/*.deb'
           else
             cmd='dnf install -yq --setopt=install_weak_deps=False $(ls /pkg/*.rpm | grep -v src.rpm)'
           fi
-          docker run --rm -v "$PWD/pkg:/pkg:ro" "${{ matrix.image }}" sh -c "$cmd && monkeyone --version"
+          docker run --rm -v "$PWD/pkg:/pkg:ro" "${{ matrix.image }}" sh -c "$cmd && monkeyone --version && grep -aq ' since the last report' /usr/bin/monkeyone"
 
   # Publishes the version from Cargo.toml once it reaches main, unless it is out already
   release:

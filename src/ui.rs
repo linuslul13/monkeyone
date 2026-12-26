@@ -1412,7 +1412,7 @@ impl App {
             Sheet::About => column![
                 svg(crate::icons::app_icon()).width(72).height(72),
                 sheet_title(APP_NAME),
-                sheet_text(format!("Version {APP_VERSION} · {}", self.update_status()), p.secondary),
+                sheet_text(format!("Version {APP_VERSION}"), p.secondary),
                 sheet_text(
                     tr("OpenVPN und WireGuard in einem Fenster.", "OpenVPN and WireGuard in one window.").into(),
                     p.label
@@ -1428,10 +1428,11 @@ impl App {
                 Space::with_height(2),
                 self.links(),
                 Space::with_height(2),
+                sheet_text(self.update_status(), if matches!(self.snap.update, Update::Failed(_)) { p.red } else { p.label }),
                 button(center(text(tr("Nach Updates suchen", "Check for updates")).font(th::SEMIBOLD)).height(36))
                     .width(Length::Fill)
                     .style(th::tinted(p.label))
-                    .on_press(Message::Backend(Command::CheckForUpdate)),
+                    .on_press_maybe((!matches!(self.snap.update, Update::Checking)).then_some(Message::Backend(Command::CheckForUpdate))),
                 button(center(text(tr("Fertig", "Done")).font(th::SEMIBOLD)).height(36))
                     .width(Length::Fill)
                     .style(th::filled(p.accent))
@@ -1477,13 +1478,13 @@ impl App {
 
     fn update_status(&self) -> String {
         match &self.snap.update {
-            Update::Unknown => tr("noch nicht nach Updates gesucht", "not checked for updates yet").into(),
-            Update::Checking => tr("sucht nach Updates …", "checking for updates …").into(),
-            Update::Current => tr("aktuell", "up to date").into(),
-            Update::Failed(e) => trf!("Suche nach Updates fehlgeschlagen: {e}", "checking for updates failed: {e}"),
-            Update::Downloading { version, .. } => trf!("{version} wird geladen", "downloading {version}"),
+            Update::Unknown => tr("Noch nicht nach Updates gesucht", "Not checked for updates yet").into(),
+            Update::Checking => tr("Sucht nach Updates …", "Checking for updates …").into(),
+            Update::Current => tr("Du hast die neueste Version", "You have the latest version").into(),
+            Update::Failed(e) => trf!("Suche nach Updates fehlgeschlagen: {e}", "Checking for updates failed: {e}"),
+            Update::Downloading { version, .. } => trf!("{version} wird geladen", "Downloading {version}"),
             Update::Ready { version, .. } | Update::Manual { version, .. } => trf!("{version} ist verfügbar", "{version} is available"),
-            Update::Installing { version } => trf!("{version} wird installiert", "installing {version}"),
+            Update::Installing { version } => trf!("{version} wird installiert", "Installing {version}"),
         }
     }
 

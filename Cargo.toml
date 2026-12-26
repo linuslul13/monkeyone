@@ -1,6 +1,6 @@
 [package]
 name = "monkeyone"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 description = "MonkeyOne: tray app for OpenVPN and WireGuard"
 license = "AGPL-3.0-or-later"
@@ -74,3 +74,4 @@ assets = [
 
 [patch.crates-io]
 iced_tiny_skia = { path = "patches/iced_tiny_skia" }
+iced_winit = { path = "patches/iced_winit" }

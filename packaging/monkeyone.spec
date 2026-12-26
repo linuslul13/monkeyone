@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           monkeyone
-Version:        1.0.1
+Version:        1.0.2
 Release:        1%{?dist}
 Summary:        Tray app for OpenVPN and WireGuard tunnels
 
@@ -95,6 +95,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{name}.desktop
 %config(noreplace) %{_sysconfdir}/xdg/autostart/%{name}.desktop
 
 %changelog
+* Sat Dec 26 2026 Linus <97615041+linuslul13@users.noreply.github.com> - 1.0.2-1
+- Window no longer freezes on NVIDIA with Wayland, clearer update search
+
 * Sat Dec 26 2026 Linus <97615041+linuslul13@users.noreply.github.com> - 1.0.1-1
 - Live log with every step, plain-word hints, links under About
 
