@@ -81,8 +81,8 @@ struct Backend {
     wg_known_active: HashMap<String, String>,
     /// Failure text for an active connection that is going away.
     wg_failure: HashMap<String, String>,
-    /// Config ids to re-activate once their old session is gone ("Neu" / "Reconnect").
-    wg_reconnect: HashSet<String>,
+    /// Profile paths to connect again once their old session is gone.
+    reconnect: HashSet<String>,
 
     update: Update,
     package: updates::Package,
@@ -159,7 +159,7 @@ pub async fn run(files: Vec<PathBuf>, autoconnect: bool, mut cmd_rx: UnboundedRe
         wg_profiles: vec![],
         wg_known_active: HashMap::new(),
         wg_failure: HashMap::new(),
-        wg_reconnect: HashSet::new(),
+        reconnect: HashSet::new(),
         update: Update::Unknown,
         package: tokio::task::spawn_blocking(updates::Package::detect).await.unwrap_or(updates::Package::Other),
         update_announced: String::new(),
@@ -383,15 +383,15 @@ impl Backend {
         }
         self.apply_sessions(sessions).await;
 
-        // "Neu" for WireGuard: bring it back up once the old session is gone.
+        // Connect again once the old session is gone.
         let ready: Vec<String> = self
-            .wg_reconnect
+            .reconnect
             .iter()
             .filter(|c| !self.sessions.iter().any(|s| &s.config_path == *c))
             .cloned()
             .collect();
         for c in ready {
-            self.wg_reconnect.remove(&c);
+            self.reconnect.remove(&c);
             self.connect(&c).await;
         }
     }
@@ -849,7 +849,7 @@ impl Backend {
                 self.disconnect(path).await;
                 if !config.is_empty() {
                     self.failed_auth.insert(config.clone());
-                    self.connect(&config).await;
+                    self.reconnect.insert(config.clone());
                 }
             }
             (major::CONNECTION, minor::CONN_CONNECTED) => {
@@ -997,7 +997,7 @@ impl Backend {
                 if let Some(cfg) = self.sessions.iter().find(|s| s.path == p).map(|s| s.config_path.clone()) {
                     let name = self.session_name(&p);
                     self.session_log(&name, LogLevel::Info, tr("Neu verbinden", "Reconnect"));
-                    self.wg_reconnect.insert(cfg);
+                    self.reconnect.insert(cfg);
                     self.disconnect(&p).await;
                 }
             }

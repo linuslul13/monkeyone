@@ -47,11 +47,15 @@ impl Engine {
 
         let physical_bounds = quad.bounds * transformation;
 
-        if !clip_bounds.intersects(&physical_bounds) {
+        // MonkeyOne: the shadow is part of the quad. Without the clip mask it was
+        // painted again over the whole area with every partial redraw.
+        let painted_bounds = with_shadow(quad) * transformation;
+
+        if !clip_bounds.intersects(&painted_bounds) {
             return;
         }
 
-        let clip_mask = (!physical_bounds.is_within(&clip_bounds))
+        let clip_mask = (!painted_bounds.is_within(&clip_bounds))
             .then_some(clip_mask as &_);
 
         let transform = into_transform(transformation);
@@ -148,7 +152,7 @@ impl Engine {
                     pixmap.as_ref(),
                     &tiny_skia::PixmapPaint::default(),
                     tiny_skia::Transform::default(),
-                    None,
+                    clip_mask,
                 );
             }
         }
@@ -635,6 +639,20 @@ impl Engine {
         #[cfg(feature = "svg")]
         self.vector_pipeline.trim_cache();
     }
+}
+
+/// The bounds of a quad including its shadow.
+pub fn with_shadow(quad: &Quad) -> Rectangle {
+    let shadow = quad.shadow;
+    if shadow.color.a == 0.0 {
+        return quad.bounds;
+    }
+    quad.bounds.union(&Rectangle {
+        x: quad.bounds.x + shadow.offset.x - shadow.blur_radius,
+        y: quad.bounds.y + shadow.offset.y - shadow.blur_radius,
+        width: quad.bounds.width + shadow.blur_radius * 2.0,
+        height: quad.bounds.height + shadow.blur_radius * 2.0,
+    })
 }
 
 pub fn into_color(color: Color) -> tiny_skia::Color {

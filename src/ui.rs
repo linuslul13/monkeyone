@@ -324,6 +324,10 @@ impl App {
             }
             Message::CredSubmit => {
                 if let Some(Sheet::Credentials { req, values, remember }) = self.sheets.last().cloned() {
+                    // OpenVPN takes no empty answers and would end the session.
+                    if let Some(i) = values.iter().position(String::is_empty) {
+                        return text_input::focus(text_input::Id::new(format!("cred-{i}")));
+                    }
                     self.sheets.pop();
                     let values = req.fields.iter().map(|f| f.label.clone()).zip(values).collect();
                     bridge::send_command(Command::ProvideCredentials {
