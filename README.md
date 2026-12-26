@@ -44,7 +44,9 @@ MonkeyOne starts in the tray from your next login, or right away from the app me
 - **"+"** or a double-click on an `.ovpn` file imports a profile
   (WireGuard `.conf` files are recognised by their content).
 - **ⓘ** next to a profile opens its details: connect at login, forget passwords, remove.
-- **Log** shows what is happening live. Copy it when you ask for support.
+- **Log** shows every step live: attempts, packets read and written, and in plain words what holds a connection up.
+  Copy it when you ask for support. It names your servers, but no passwords or session tokens.
+  For the details, MonkeyOne sets the OpenVPN 3 override `log-level` to 6 unless the profile already has one.
 - Log file: `~/.local/state/monkeyone/monkeyone.log`
 
 ## Updates

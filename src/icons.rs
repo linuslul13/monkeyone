@@ -40,6 +40,7 @@ pub enum Icon {
     Copy,
     Back,
     Bolt,
+    External,
 }
 
 impl Icon {
@@ -49,6 +50,7 @@ impl Icon {
             Icon::ShieldCheck => wrap(&format!(
                 r#"<path d="{SHIELD}" fill="black"/><path d="m8.4 12.1 2.6 2.6 4.8-5.2" fill="none" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>"#
             )),
+            Icon::External => stroke("M8 16 16.5 7.5M9.5 7.5h7v7", 2.0),
             Icon::Plus => stroke("M12 5v14M5 12h14", 2.2),
             Icon::Info => wrap(
                 r#"<circle cx="12" cy="12" r="9" fill="none" stroke="black" stroke-width="1.7"/><circle cx="12" cy="7.9" r="1.25" fill="black"/><path d="M12 11v6" stroke="black" stroke-width="2" stroke-linecap="round"/>"#,

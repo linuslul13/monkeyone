@@ -2,10 +2,10 @@
 //! icon, secret storage, notifications and settings. Runs on its own tokio
 //! runtime; the UI talks to it through `bridge`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt;
 use ksni::TrayMethods;
@@ -16,6 +16,7 @@ use super::networkmanager::{self, ac_state};
 use super::openvpn::{self, *};
 use super::tray::Tray;
 use super::{secrets, theme_watch, updates};
+use crate::diagnosis::{self, Link, Problem};
 use crate::trf;
 use crate::lang::tr;
 use crate::model::*;
@@ -49,6 +50,19 @@ struct Backend {
     configs: Vec<ConfigInfo>,
     sessions: Vec<SessionInfo>,
     last_status: HashMap<String, Status>,
+    /// Sessions whose messages OpenVPN sends to us.
+    forwarded: HashSet<String>,
+    /// A polled status that no signal has announced (yet).
+    unannounced: HashMap<String, (Status, Instant)>,
+    /// Session path → profile name and path. Kept after the end, for late messages.
+    known: HashMap<String, (String, String)>,
+    links: HashMap<String, Link>,
+    /// First error message of a session.
+    errors: HashMap<String, String>,
+    /// Profile path → why its last connection failed.
+    failures: BTreeMap<String, String>,
+    /// Packet counters (in, out) as last written to the log.
+    counted: HashMap<String, (i64, i64)>,
     connected_since: HashMap<String, u64>,
     readied: HashSet<String>,
     failed_auth: HashSet<String>,
@@ -125,6 +139,13 @@ pub async fn run(files: Vec<PathBuf>, autoconnect: bool, mut cmd_rx: UnboundedRe
         configs: vec![],
         sessions: vec![],
         last_status: HashMap::new(),
+        forwarded: HashSet::new(),
+        unannounced: HashMap::new(),
+        known: HashMap::new(),
+        links: HashMap::new(),
+        errors: HashMap::new(),
+        failures: BTreeMap::new(),
+        counted: HashMap::new(),
         connected_since: HashMap::new(),
         readied: HashSet::new(),
         failed_auth: HashSet::new(),
@@ -148,8 +169,7 @@ pub async fn run(files: Vec<PathBuf>, autoconnect: bool, mut cmd_rx: UnboundedRe
     b.detect_version().await;
 
     let mut sm_events = signal_stream(&b.sys, "net.openvpn.v3.sessions", "SessionManagerEvent").await;
-    let mut status_events = signal_stream(&b.sys, "net.openvpn.v3.backends", "StatusChange").await;
-    let mut log_events = signal_stream(&b.sys, "net.openvpn.v3.backends", "Log").await;
+    let mut vpn_events = vpn_messages(&b.sys).await;
     let mut nm_conn_events = signal_stream(&b.sys, "org.freedesktop.NetworkManager.Settings", "").await;
     let mut nm_ac_events = signal_stream(&b.sys, networkmanager::AC_IFACE, "StateChanged").await;
     b.app_log(
@@ -178,11 +198,12 @@ pub async fn run(files: Vec<PathBuf>, autoconnect: bool, mut cmd_rx: UnboundedRe
             Some(_) = next(&mut sm_events) => {
                 b.refresh(true).await;
             }
-            Some(msg) = next(&mut status_events) => {
-                b.on_status_signal(msg).await;
-            }
-            Some(msg) = next(&mut log_events) => {
-                b.on_log_signal(msg);
+            Some(msg) = vpn_events.recv() => {
+                match msg.header().member().map(|m| m.as_str()) {
+                    Some("StatusChange") => b.on_status_signal(msg).await,
+                    Some("Log") => b.on_log_signal(msg),
+                    _ => {}
+                }
             }
             Some(msg) = next(&mut nm_conn_events) => {
                 // NewConnection / ConnectionRemoved (Settings), Updated (Settings.Connection)
@@ -201,6 +222,7 @@ pub async fn run(files: Vec<PathBuf>, autoconnect: bool, mut cmd_rx: UnboundedRe
                     b.check_for_update();
                 }
                 b.refresh(ticks % 30 == 0).await;
+                b.log_traffic(ticks);
             }
         }
     }
@@ -222,6 +244,21 @@ async fn signal_stream(sys: &Connection, iface: &str, member: &str) -> Option<Me
             None
         }
     }
+}
+
+/// `StatusChange` and `Log` of OpenVPN in one stream, so they stay in order. OpenVPN
+/// sends many messages at once; a full queue would hold up every other D-Bus reply.
+async fn vpn_messages(sys: &Connection) -> UnboundedReceiver<zbus::Message> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut events = signal_stream(sys, "net.openvpn.v3.backends", "").await;
+    tokio::spawn(async move {
+        while let Some(msg) = next(&mut events).await {
+            if tx.send(msg).is_err() {
+                break;
+            }
+        }
+    });
+    rx
 }
 
 async fn next(s: &mut Option<MessageStream>) -> Option<zbus::Message> {
@@ -377,7 +414,7 @@ impl Backend {
                 continue; // foreign connection hidden by settings
             }
             self.wg_known_active.insert(a.path.clone(), config_path.clone());
-            let (rx, tx) = networkmanager::interface_bytes(&a.interface);
+            let traffic = networkmanager::traffic(&a.interface);
             let minor = match a.state {
                 ac_state::ACTIVATING => minor::CONN_CONNECTING,
                 ac_state::ACTIVATED => minor::CONN_CONNECTED,
@@ -396,8 +433,11 @@ impl Backend {
                 config_path,
                 name: a.name,
                 status: Status { major: major::CONNECTION, minor, message: String::new() },
-                bytes_in: rx,
-                bytes_out: tx,
+                bytes_in: traffic.bytes_in,
+                bytes_out: traffic.bytes_out,
+                packets_in: traffic.packets_in,
+                packets_out: traffic.packets_out,
+                link: Link::default(),
                 created,
                 connected_since: None,
                 device: a.interface,
@@ -419,6 +459,7 @@ impl Backend {
         let mut sessions = Vec::new();
         for p in paths {
             let path = p.to_string();
+            self.forward_messages(&path).await;
             let Ok(props) = openvpn::get_all(&self.sys, SESS_SERVICE, &path, SESS_SERVICE).await else {
                 continue;
             };
@@ -434,19 +475,15 @@ impl Backend {
                 .unwrap_or_default();
             let stats = openvpn::prop_stats(&props);
 
-            if !self.last_status.contains_key(&path) {
-                // New session: ask the log service to forward StatusChange signals.
-                if let Ok(s) = openvpn::session(&self.sys, &path).await {
-                    let _ = s.log_forward(true).await;
-                }
-            }
-
             sessions.push(SessionInfo {
                 kind: Kind::OpenVpn,
                 config_path,
                 name,
                 bytes_in: *stats.get("BYTES_IN").unwrap_or(&0),
                 bytes_out: *stats.get("BYTES_OUT").unwrap_or(&0),
+                packets_in: *stats.get("PACKETS_IN").unwrap_or(&0),
+                packets_out: *stats.get("PACKETS_OUT").unwrap_or(&0),
+                link: Link::default(),
                 created: openvpn::prop_u64(&props, "session_created").unwrap_or(0),
                 device: openvpn::prop_str(&props, "device_name").unwrap_or_default(),
                 connected_since: None,
@@ -457,7 +494,53 @@ impl Backend {
         Some(sessions)
     }
 
-    async fn apply_sessions(&mut self, sessions: Vec<SessionInfo>) {
+    /// Ask OpenVPN to send the messages of a session here. Works once the session has
+    /// its own process, so this is tried again until then.
+    async fn forward_messages(&mut self, path: &str) {
+        if self.forwarded.contains(path) {
+            return;
+        }
+        if let Ok(s) = openvpn::session(&self.sys, path).await {
+            match s.log_forward(true).await {
+                Ok(()) => {
+                    self.forwarded.insert(path.to_string());
+                }
+                Err(e) => log::debug!("{path}: no messages yet: {e}"),
+            }
+        }
+    }
+
+    /// Signals tell every change in order. A polled status may be ahead of signals that
+    /// still wait to be read, so it only counts once it has stood for a moment.
+    fn settled(&mut self, s: &SessionInfo) -> Status {
+        let last = match self.last_status.get(&s.path) {
+            Some(last) if s.kind == Kind::OpenVpn && self.forwarded.contains(&s.path) => last.clone(),
+            _ => return s.status.clone(),
+        };
+        if last == s.status {
+            self.unannounced.remove(&s.path);
+            return last;
+        }
+        match self.unannounced.get(&s.path) {
+            Some((status, since)) if *status == s.status => {
+                if since.elapsed() < Duration::from_millis(900) {
+                    return last;
+                }
+                self.unannounced.remove(&s.path);
+                s.status.clone()
+            }
+            _ => {
+                self.unannounced.insert(s.path.clone(), (s.status.clone(), Instant::now()));
+                last
+            }
+        }
+    }
+
+    async fn apply_sessions(&mut self, mut sessions: Vec<SessionInfo>) {
+        for s in &mut sessions {
+            s.status = self.settled(s);
+            self.known.insert(s.path.clone(), (s.name.clone(), s.config_path.clone()));
+        }
         // Sessions that went away.
         let alive: HashSet<String> = sessions.iter().map(|s| s.path.clone()).collect();
         let gone: Vec<SessionInfo> = self
@@ -468,6 +551,11 @@ impl Backend {
             .collect();
         for s in gone {
             self.last_status.remove(&s.path);
+            self.forwarded.remove(&s.path);
+            self.unannounced.remove(&s.path);
+            self.links.remove(&s.path);
+            self.errors.remove(&s.path);
+            self.counted.remove(&s.path);
             self.connected_since.remove(&s.path);
             self.readied.remove(&s.path);
             if self.pending_credentials.remove(&s.path) {
@@ -476,6 +564,7 @@ impl Backend {
             self.wg_known_active.remove(&s.path);
             if let Some(why) = self.wg_failure.remove(&s.path) {
                 self.session_log(&s.name, LogLevel::Error, &trf!("Verbindung fehlgeschlagen: {why}", "Connection failed: {why}"));
+                self.failures.insert(s.config_path.clone(), why.clone());
                 self.notify(&s.path, &s.name, &trf!("Verbindung fehlgeschlagen – {why}", "Connection failed: {why}"), Phase::Error).await;
                 continue;
             }
@@ -496,8 +585,57 @@ impl Backend {
         for (path, status) in changed {
             self.on_status(&path, status, !first).await;
         }
+        self.check_wireguard();
+        self.complete_sessions();
+    }
+
+    /// What the services themselves don't tell about a session.
+    fn complete_sessions(&mut self) {
         for s in &mut self.sessions {
             s.connected_since = self.connected_since.get(&s.path).copied();
+            s.link = self.links.get(&s.path).cloned().unwrap_or_default();
+        }
+    }
+
+    /// NetworkManager calls WireGuard connected as soon as the interface is up, whether
+    /// the other side answers or not. The counters know.
+    fn check_wireguard(&mut self) {
+        let mut found = vec![];
+        for s in self.sessions.iter().filter(|s| s.kind == Kind::WireGuard) {
+            let up_for = self.connected_since.get(&s.path).map_or(0, |t| now().saturating_sub(*t));
+            let silent = s.packets_in == 0 && s.packets_out > 0 && up_for >= 10;
+            let link = self.links.entry(s.path.clone()).or_default();
+            if link.server.is_empty() {
+                let uuid = s.config_path.trim_start_matches(WG_CONFIG_PREFIX);
+                link.server = self.wg_profiles.iter().find(|p| p.uuid == uuid).map(|p| p.endpoint.clone()).unwrap_or_default();
+            }
+            if silent && link.problem.is_none() {
+                link.problem = Some(Problem::NoHandshake);
+                found.push((s.name.clone(), LogLevel::Warn, Problem::NoHandshake.text()));
+            } else if s.packets_in > 0 && link.problem.take().is_some() {
+                found.push((s.name.clone(), LogLevel::Info, tr("Der WireGuard-Server antwortet", "The WireGuard server answers").to_string()));
+            }
+        }
+        for (name, level, text) in found {
+            self.session_log(&name, level, &text);
+        }
+    }
+
+    /// Packet counters for the log: often while connecting, now and then afterwards.
+    fn log_traffic(&mut self, ticks: u32) {
+        for s in &self.sessions {
+            let every = match s.status.phase() {
+                Phase::Busy => 5,
+                Phase::Connected => 30,
+                _ => continue,
+            };
+            let now = (s.packets_in, s.packets_out);
+            if ticks % every != 0 || now == self.counted.get(&s.path).copied().unwrap_or_default() {
+                continue;
+            }
+            self.counted.insert(s.path.clone(), now);
+            let (read, written) = (fmt_bytes(s.bytes_in), fmt_bytes(s.bytes_out));
+            self.session_log(&s.name, LogLevel::Info, &trf!("Gelesen: {} Pakete ({read}) · Geschrieben: {} Pakete ({written})", "Read: {} packets ({read}) · Written: {} packets ({written})"; s.packets_in, s.packets_out));
         }
     }
 
@@ -505,6 +643,7 @@ impl Backend {
         Snapshot {
             configs: self.configs.clone(),
             sessions: self.sessions.clone(),
+            failures: self.failures.clone(),
             startup: self.settings.startup.clone(),
             backend_ok: !self.version.is_empty(),
             backend_version: self.version.clone(),
@@ -544,8 +683,8 @@ impl Backend {
         let status = Status { major, minor, message };
         if !self.sessions.iter().any(|s| s.path == path) {
             self.refresh(true).await;
-            return;
         }
+        self.unannounced.remove(&path);
         if self.last_status.get(&path) == Some(&status) {
             return;
         }
@@ -553,9 +692,7 @@ impl Backend {
             s.status = status.clone();
         }
         self.on_status(&path, status, true).await;
-        for s in &mut self.sessions {
-            s.connected_since = self.connected_since.get(&s.path).copied();
-        }
+        self.complete_sessions();
         self.publish();
     }
 
@@ -577,6 +714,7 @@ impl Backend {
                 let cfg = self.wg_known_active.remove(&path).unwrap_or_default();
                 let name = self.configs.iter().find(|c| c.path == cfg).map(|c| c.name.clone()).unwrap_or_else(|| "WireGuard".into());
                 self.session_log(&name, LogLevel::Error, &trf!("Verbindung fehlgeschlagen: {why}", "Connection failed: {why}"));
+                self.failures.insert(cfg, why.clone());
                 self.notify(&path, &name, &trf!("Verbindung fehlgeschlagen – {why}", "Connection failed: {why}"), Phase::Error).await;
             }
         }
@@ -596,6 +734,7 @@ impl Backend {
             .iter()
             .find(|s| s.path == path)
             .map(|s| s.name.clone())
+            .or_else(|| self.known.get(path).map(|(name, _)| name.clone()))
             .unwrap_or_else(|| "OpenVPN3".into())
     }
 
@@ -610,8 +749,53 @@ impl Backend {
                     .map(|(_group, cat, _sid, text)| (cat, text))
             });
         if let Ok((cat, text)) = parsed {
-            let name = self.session_name(&path);
-            self.session_log(&name, LogLevel::from_openvpn(cat), &text);
+            self.on_message(&path, LogLevel::from_openvpn(cat), &text);
+        }
+    }
+
+    fn on_message(&mut self, path: &str, level: LogLevel, text: &str) {
+        let name = self.session_name(path);
+        let clean = diagnosis::redact(text);
+        self.session_log(&name, level, &clean);
+        if level == LogLevel::Error {
+            // Comes after the end of the session when OpenVPN gave up without a reason.
+            if let Some((_, config)) = self.known.get(path) {
+                if let Some(why) = self.failures.get_mut(config).filter(|why| why.is_empty()) {
+                    *why = clean.clone();
+                }
+            }
+            self.errors.entry(path.to_string()).or_insert(clean);
+        }
+        if !self.sessions.iter().any(|s| s.path == path) {
+            return self.publish();
+        }
+        let link = self.links.entry(path.to_string()).or_default();
+        let before = link.clone();
+        link.read(text);
+        let after = link.clone();
+        if after == before {
+            return;
+        }
+        if after.problem != before.problem {
+            if let Some(problem) = after.problem.filter(|p| !matches!(p, Problem::Other(_))) {
+                self.session_log(&name, LogLevel::Warn, &problem.text());
+            }
+        }
+        self.complete_sessions();
+        self.publish();
+    }
+
+    /// Why a session failed, empty if OpenVPN hasn't said it.
+    fn failure(&self, path: &str, status: &Status) -> String {
+        let problem = self.links.get(path).and_then(|l| l.problem.as_ref());
+        match problem {
+            Some(p) if !matches!(p, Problem::Other(_)) => p.text(),
+            _ => self
+                .errors
+                .get(path)
+                .cloned()
+                .or_else(|| problem.map(Problem::text))
+                .unwrap_or_else(|| status.message.clone()),
         }
     }
 
@@ -622,10 +806,14 @@ impl Backend {
         {
             let level = if status.phase() == Phase::Error { LogLevel::Error } else { LogLevel::Info };
             let mut line = format!("Status: {}", status.label());
-            if !status.message.is_empty() && status.minor != minor::SESS_AUTH_URL {
-                line.push_str(&format!(" – {}", status.message));
+            let internal = status.minor == minor::SESS_AUTH_URL || status.message.starts_with("config_path=");
+            let message = if internal { "" } else { status.message.as_str() };
+            if !message.is_empty() {
+                line.push_str(&format!(" – {message}"));
             }
-            self.session_log(&info.name, level, &line);
+            if !message.is_empty() || previous.as_ref().map(Status::label) != Some(status.label()) {
+                self.session_log(&info.name, level, &line);
+            }
         }
         let config = info.config_path.clone();
 
@@ -638,6 +826,7 @@ impl Backend {
         match (status.major, status.minor) {
             (major::CONNECTION, minor::CFG_OK) => {
                 if self.readied.insert(path.to_string()) {
+                    self.forward_messages(path).await;
                     if let Ok(s) = openvpn::session(&self.sys, path).await {
                         let _ = s.ready().await;
                         if let Err(e) = s.connect().await {
@@ -665,8 +854,12 @@ impl Backend {
             }
             (major::CONNECTION, minor::CONN_CONNECTED) => {
                 self.failed_auth.remove(&config);
+                self.failures.remove(&config);
+                self.links.entry(path.to_string()).or_default().connected();
             }
             (major::CONNECTION, minor::CONN_FAILED) => {
+                let why = self.failure(path, &status);
+                self.failures.insert(config.clone(), why);
                 self.disconnect(path).await;
             }
             (major::CONNECTION, minor::CFG_REQUIRE_USER) => {
@@ -682,7 +875,9 @@ impl Backend {
             && prev_phase != Some(phase)
             && matches!(phase, Phase::Connected | Phase::Paused | Phase::Error)
         {
-            self.notify(path, &info.name, status.label(), phase).await;
+            let why = self.failures.get(&info.config_path).filter(|why| phase == Phase::Error && !why.is_empty());
+            let body = why.cloned().unwrap_or_else(|| status.label().to_string());
+            self.notify(path, &info.name, &body, phase).await;
         }
     }
 
@@ -923,6 +1118,7 @@ impl Backend {
                     open_url(page);
                 }
             }
+            Command::OpenUrl(url) => open_url(url),
             Command::ForgetSecrets(cfg) if Kind::of_config(&cfg) == Kind::WireGuard => {}
             Command::ForgetSecrets(cfg) => {
                 secrets::clear(&cfg, None).await;
@@ -940,6 +1136,7 @@ impl Backend {
         if self.sessions.iter().any(|s| s.config_path == config) {
             return;
         }
+        self.failures.remove(config);
         if Kind::of_config(config) == Kind::WireGuard {
             let uuid = config.trim_start_matches(WG_CONFIG_PREFIX);
             match networkmanager::activate(&self.sys, uuid).await {
@@ -952,6 +1149,9 @@ impl Backend {
                 Err(e) => self.alert(tr("Verbindung nicht möglich", "Could not connect"), &openvpn::clean_error(&e)),
             }
             return;
+        }
+        if let Err(e) = openvpn::ask_for_details(&self.sys, config).await {
+            log::debug!("{config}: no detailed log: {e}");
         }
         let result = async {
             let mgr = openvpn::session_manager(&self.sys).await?;

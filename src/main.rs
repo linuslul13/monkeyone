@@ -7,6 +7,7 @@ mod lang;
 mod model;
 mod season;
 mod confetti;
+mod diagnosis;
 mod settings;
 mod theme;
 mod ui;

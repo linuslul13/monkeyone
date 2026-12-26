@@ -36,6 +36,9 @@ pub trait Config {
     fn remove(&self) -> zbus::Result<()>;
     fn validate(&self) -> zbus::Result<()>;
     fn add_tag(&self, tag: &str) -> zbus::Result<()>;
+    fn set_override(&self, name: &str, value: &zbus::zvariant::Value<'_>) -> zbus::Result<()>;
+    #[zbus(property, name = "overrides")]
+    fn overrides(&self) -> zbus::Result<HashMap<String, OwnedValue>>;
 }
 
 #[zbus::proxy(
@@ -102,6 +105,16 @@ pub async fn session(c: &Connection, path: &str) -> zbus::Result<SessionProxy<'s
         .cache_properties(CacheProperties::No)
         .build()
         .await
+}
+
+/// OpenVPN keeps attempts, timeouts and network errors to itself unless the profile
+/// asks for them. A level someone has chosen for the profile stays.
+pub async fn ask_for_details(c: &Connection, config_path: &str) -> zbus::Result<()> {
+    let config = config(c, config_path).await?;
+    if !config.overrides().await?.contains_key("log-level") {
+        config.set_override("log-level", &"6".into()).await?;
+    }
+    Ok(())
 }
 
 /// `org.freedesktop.DBus.Properties.GetAll` for an object.

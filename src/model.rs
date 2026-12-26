@@ -1,6 +1,8 @@
 //! Shared data model between the backend (D-Bus worker) and the UI / tray.
 
+use crate::diagnosis::Link;
 use crate::lang::tr;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -174,6 +176,9 @@ pub struct SessionInfo {
     pub status: Status,
     pub bytes_in: i64,
     pub bytes_out: i64,
+    pub packets_in: i64,
+    pub packets_out: i64,
+    pub link: Link,
     /// Unix timestamp the session was created.
     pub created: u64,
     /// Unix timestamp (local clock) when we first saw it connected.
@@ -185,6 +190,8 @@ pub struct SessionInfo {
 pub struct Snapshot {
     pub configs: Vec<ConfigInfo>,
     pub sessions: Vec<SessionInfo>,
+    /// Profile path → why its last connection failed.
+    pub failures: BTreeMap<String, String>,
     pub startup: String,
     pub backend_ok: bool,
     pub backend_version: String,
@@ -330,8 +337,24 @@ pub enum Command {
     CheckForUpdate,
     InstallUpdate,
     OpenReleasePage,
+    OpenUrl(&'static str),
     ForgetSecrets(String),
     OpenLogFile,
+}
+
+pub fn fmt_bytes(b: i64) -> String {
+    let b = b.max(0) as f64;
+    let (v, unit) = if b >= 1e9 {
+        (b / 1e9, "GB")
+    } else if b >= 1e6 {
+        (b / 1e6, "MB")
+    } else if b >= 1e3 {
+        (b / 1e3, "KB")
+    } else {
+        return format!("{} B", b as u64);
+    };
+    let s = if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") };
+    if crate::lang::german() { format!("{} {unit}", s.replace('.', ",")) } else { format!("{s} {unit}") }
 }
 
 /// Made-up profiles for `MONKEY_DEMO` (screenshots, design checks).
@@ -354,6 +377,7 @@ pub fn demo_snapshot() -> Snapshot {
             cfg(5, "Homeserver", 86_400 * 4),
         ],
         sessions: vec![],
+        failures: Default::default(),
         startup: String::new(),
         backend_ok: true,
         backend_version: "v27.1".into(),

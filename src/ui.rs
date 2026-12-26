@@ -14,11 +14,18 @@ use iced::{keyboard, window, Alignment, Color, Element, Length, Size, Subscripti
 use crate::trf;
 use crate::lang::tr;
 use crate::bridge;
+use crate::diagnosis::Step;
 use crate::icons::Icon;
 use crate::model::*;
 use crate::theme::{self as th, size, Palette};
 
 const WIDTH: f32 = 392.0;
+
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+const WEBSITE: &str = env!("CARGO_PKG_HOMEPAGE");
+const RELEASES: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases");
+const NEW_ISSUE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new/choose");
+const LICENSE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/LICENSE");
 
 fn now() -> u64 {
     SystemTime::now()
@@ -71,6 +78,11 @@ pub struct App {
     log: VecDeque<LogEntry>,
     /// `Some(filter)` while the log page is shown; filter = source name.
     log_view: Option<Option<String>>,
+    /// Show every message, or only the important ones.
+    log_details: bool,
+    /// Keep the newest line in view.
+    log_follow: bool,
+    log_offset: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +117,8 @@ pub enum Message {
     CloseLog,
     CopyLog,
     ClearLog,
+    LogDetails(bool),
+    LogScrolled(scrollable::Viewport),
     Noop,
 }
 
@@ -138,6 +152,9 @@ impl App {
             now: now(),
             log: VecDeque::new(),
             log_view: None,
+            log_details: true,
+            log_follow: true,
+            log_offset: 0.0,
         };
         #[cfg(debug_assertions)]
         demo::sheets(&mut app.sheets);
@@ -348,6 +365,8 @@ impl App {
             Message::Quit => crate::quit(),
             Message::OpenLog(filter) => {
                 self.log_view = Some(filter);
+                self.log_follow = true;
+                self.log_offset = 0.0;
                 self.sheets.retain(|s| matches!(s, Sheet::Credentials { .. }));
                 return scrollable::snap_to(log_id(), scrollable::RelativeOffset::END);
             }
@@ -357,12 +376,28 @@ impl App {
                 let text: String = self
                     .log
                     .iter()
-                    .filter(|e| filter.as_ref().map_or(true, |f| &e.source == f))
+                    .filter(|e| filter.as_ref().map_or(true, |f| &e.source == f) && self.log_shows(e))
                     .map(|e| format!("{} {:5} [{}] {}\n", fmt_clock(e.ts), e.level.tag(), e.source, e.text))
                     .collect();
                 return iced::clipboard::write(text);
             }
             Message::ClearLog => self.log.clear(),
+            Message::LogDetails(on) => {
+                self.log_details = on;
+                if self.log_follow {
+                    return scrollable::snap_to(log_id(), scrollable::RelativeOffset::END);
+                }
+            }
+            // New lines pull the view along until someone scrolls up to read.
+            Message::LogScrolled(view) => {
+                let y = view.absolute_offset().y;
+                if view.content_bounds().height - view.bounds().height - y < 8.0 {
+                    self.log_follow = true;
+                } else if y < self.log_offset {
+                    self.log_follow = false;
+                }
+                self.log_offset = y;
+            }
             Message::Noop => {}
         }
         Task::none()
@@ -413,7 +448,7 @@ impl App {
                 while self.log.len() > 5000 {
                     self.log.pop_front();
                 }
-                if self.log_view.is_some() && self.window.is_some() {
+                if self.log_view.is_some() && self.log_follow && self.window.is_some() {
                     return scrollable::snap_to(log_id(), scrollable::RelativeOffset::END);
                 }
             }
@@ -421,6 +456,10 @@ impl App {
             UiEvent::Quit => crate::quit(),
         }
         Task::none()
+    }
+
+    fn log_shows(&self, e: &LogEntry) -> bool {
+        self.log_details || e.level != LogLevel::Debug
     }
 
     fn config_name(&self, path: &str) -> String {
@@ -644,23 +683,23 @@ impl App {
         let mut col = column![top].spacing(14);
 
         if matches!(phase, Phase::Connected | Phase::Paused) {
-            let duration = s
-                .connected_since
-                .map(|t| fmt_duration(self.now.saturating_sub(t)))
-                .unwrap_or_else(|| "–".into());
-            col = col.push(
-                row![
-                    stat(Icon::ArrowDown, tr("Empfangen", "Received"), fmt_bytes(s.bytes_in), p.blue, p),
-                    stat(Icon::ArrowUp, tr("Gesendet", "Sent"), fmt_bytes(s.bytes_out), p.indigo, p),
-                    stat(Icon::Clock, tr("Dauer", "Duration"), duration, p.orange, p),
-                ]
-                .spacing(8),
-            );
+            col = col.push(self.traffic(s));
+        } else if phase == Phase::Busy && s.status.minor != minor::CONN_DISCONNECTING {
+            col = col.push(self.progress(s));
         } else if !s.status.message.is_empty() && phase == Phase::Error {
             col = col.push(text(&s.status.message).size(size::SUB).color(p.secondary));
         }
 
+        if phase == Phase::Connected {
+            if let Some(problem) = &s.link.problem {
+                col = col.push(notice(problem.text(), p.orange));
+            }
+        }
+
         let mut actions = row![].spacing(8);
+        if phase == Phase::Busy {
+            actions = actions.push(action(Icon::List, tr("Protokoll", "Log"), p.label, Message::OpenLog(Some(s.name.clone()))));
+        }
         if phase == Phase::Connected && s.kind == Kind::OpenVpn {
             actions = actions.push(action(Icon::Pause, "Pause", p.label, Message::Backend(Command::Pause(s.path.clone()))));
         }
@@ -676,6 +715,44 @@ impl App {
         col = col.push(actions);
 
         container(col).padding(16).width(Length::Fill).style(th::hero(p, c)).into()
+    }
+
+    /// Where a connection attempt stands, and what holds it up.
+    fn progress<'a>(&'a self, s: &'a SessionInfo) -> Element<'a, Message> {
+        let p = self.palette;
+        let mut where_ = vec![];
+        if s.link.attempt > 1 {
+            where_.push(trf!("Versuch {}", "Attempt {}"; s.link.attempt));
+        }
+        if !s.link.server.is_empty() {
+            where_.push(s.link.server.clone());
+        }
+        let mut col = column![text(s.link.step.text()).size(size::SUB).font(th::MEDIUM)].spacing(3);
+        if !where_.is_empty() {
+            col = col.push(text(where_.join(" · ")).size(size::CAPTION).color(p.secondary));
+        }
+        let mut all = column![col].spacing(10);
+        if let Some(problem) = &s.link.problem {
+            all = all.push(notice(problem.text(), p.orange));
+        }
+        if s.link.step != Step::Start {
+            all = all.push(self.traffic(s));
+        }
+        all.into()
+    }
+
+    /// Received, sent, time.
+    fn traffic<'a>(&'a self, s: &'a SessionInfo) -> Element<'a, Message> {
+        let p = self.palette;
+        let since = if s.status.phase() == Phase::Busy { Some(s.created).filter(|t| *t > 0) } else { s.connected_since };
+        let duration = since.map(|t| fmt_duration(self.now.saturating_sub(t))).unwrap_or_else(|| "–".into());
+        row![
+            stat(Icon::ArrowDown, tr("Empfangen", "Received"), fmt_bytes(s.bytes_in), p.blue, p),
+            stat(Icon::ArrowUp, tr("Gesendet", "Sent"), fmt_bytes(s.bytes_out), p.indigo, p),
+            stat(Icon::Clock, tr("Dauer", "Duration"), duration, p.orange, p),
+        ]
+        .spacing(8)
+        .into()
     }
 
     fn search(&self) -> Element<'_, Message> {
@@ -798,6 +875,7 @@ impl App {
         let (subtitle, sub_color) = match session {
             Some(s) => (s.status.label().to_string(), self.phase_color(s.status.phase())),
             None if pending => (tr("Verbinden …", "Connecting …").to_string(), p.orange),
+            None if self.snap.failures.contains_key(&c.path) => (tr("Verbindung fehlgeschlagen", "Connection failed").to_string(), p.red),
             None if c.last_used == 0 => (trf!("{} · noch nie benutzt", "{} · never used"; c.kind.label()), p.secondary),
             None => (trf!("{} · zuletzt {}", "{} · last used {}"; c.kind.label(), fmt_relative(c.last_used, self.now)), p.secondary),
         };
@@ -1058,7 +1136,7 @@ impl App {
         let entries: Vec<&LogEntry> = self
             .log
             .iter()
-            .filter(|e| filter.map_or(true, |f| e.source == f))
+            .filter(|e| filter.map_or(true, |f| e.source == f) && self.log_shows(e))
             .collect();
         let shown = &entries[entries.len().saturating_sub(600)..];
 
@@ -1106,6 +1184,7 @@ impl App {
         let log_box = container(
             scrollable(lines)
                 .id(log_id())
+                .on_scroll(Message::LogScrolled)
                 .style(th::scroll(p))
                 .direction(scrollable::Direction::Vertical(
                     scrollable::Scrollbar::new().width(6).scroller_width(6).margin(2),
@@ -1141,25 +1220,70 @@ impl App {
                 .style(th::plain(p.accent, p))
                 .on_press(Message::CloseLog),
                 horizontal_space(),
+                text(tr("Alle Details", "All details")).size(size::CAPTION).color(p.secondary),
+                toggler(self.log_details).on_toggle(Message::LogDetails).size(18).style(th::switch(p)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            row![
+                text(tr("Protokoll", "Log")).size(size::LARGE_TITLE).font(th::BOLD),
+                horizontal_space(),
                 text(trf!("{} Einträge", "{} entries"; entries.len())).size(size::CAPTION).color(p.secondary),
             ]
-            .align_y(Alignment::Center),
-            text(tr("Protokoll", "Log")).size(size::LARGE_TITLE).font(th::BOLD),
+            .align_y(Alignment::End),
             scrollable(chips)
                 .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0)))
                 .width(Length::Fill),
-            log_box,
+        ]
+        .push_maybe(self.log_summary(filter))
+        .push(log_box)
+        .push(
             row![
                 small(Icon::Copy, tr("Kopieren", "Copy"), p.label, Message::CopyLog),
                 small(Icon::Doc, tr("Logdatei", "Log file"), p.label, Message::Backend(Command::OpenLogFile)),
                 small(Icon::Trash, tr("Leeren", "Clear"), p.red, Message::ClearLog),
             ]
             .spacing(8),
-        ]
+        )
         .spacing(10)
         .padding(iced::Padding { top: 12.0, right: 16.0, bottom: 16.0, left: 16.0 })
         .height(Length::Fill)
         .into()
+    }
+
+    /// Above the lines: the state of the connection the log is about.
+    fn log_summary<'a>(&'a self, filter: Option<&'a str>) -> Option<Element<'a, Message>> {
+        let p = self.palette;
+        let session = match (filter, self.snap.sessions.as_slice()) {
+            (Some(name), sessions) => sessions.iter().find(|s| s.name == name),
+            (None, [only]) => Some(only),
+            _ => None,
+        };
+        let Some(s) = session else {
+            let config = self.snap.configs.iter().find(|c| Some(c.name.as_str()) == filter)?;
+            return self.snap.failures.get(&config.path).map(|why| notice(failure_text(why), p.red));
+        };
+
+        let phase = s.status.phase();
+        let state = if phase == Phase::Busy && s.link.step != Step::Start { s.link.step.text() } else { s.status.label() };
+        let value = |label: &'static str, value: String| {
+            row![text(label).size(size::CAPTION).color(p.secondary), horizontal_space(), text(value).size(size::CAPTION).font(th::MEDIUM)]
+        };
+        let mut col = column![text(state).size(size::SUB).font(th::SEMIBOLD).color(self.phase_color(phase))].spacing(4);
+        if !s.link.server.is_empty() {
+            col = col.push(value("Server", s.link.server.clone()));
+        }
+        if s.link.attempt > 0 {
+            col = col.push(value(tr("Versuche", "Attempts"), s.link.attempt.to_string()));
+        }
+        let packets = |n: i64, bytes: i64| trf!("{n} Pakete · {}", "{n} packets · {}"; fmt_bytes(bytes));
+        col = col
+            .push(value(tr("Gelesen", "Read"), packets(s.packets_in, s.bytes_in)))
+            .push(value(tr("Geschrieben", "Written"), packets(s.packets_out, s.bytes_out)));
+        if let Some(problem) = &s.link.problem {
+            col = col.push(Space::with_height(2)).push(notice(problem.text(), p.orange));
+        }
+        Some(container(col).padding([10, 12]).width(Length::Fill).style(th::card(p)).into())
     }
 
     // --- sheets --------------------------------------------------------------------
@@ -1297,7 +1421,9 @@ impl App {
                     ),
                     p.secondary
                 ),
-                Space::with_height(6),
+                Space::with_height(2),
+                self.links(),
+                Space::with_height(2),
                 button(center(text(tr("Nach Updates suchen", "Check for updates")).font(th::SEMIBOLD)).height(36))
                     .width(Length::Fill)
                     .style(th::tinted(p.label))
@@ -1311,6 +1437,38 @@ impl App {
             .align_x(Alignment::Center)
             .into(),
         }
+    }
+
+    fn links(&self) -> Element<'_, Message> {
+        let p = self.palette;
+        let links = [
+            (tr("Webseite", "Website"), WEBSITE),
+            (tr("Quellcode auf GitHub", "Source code on GitHub"), REPOSITORY),
+            (tr("Was ist neu?", "What’s new?"), RELEASES),
+            (tr("Fehler melden", "Report a problem"), NEW_ISSUE),
+            (tr("Lizenz (AGPL-3.0)", "License (AGPL-3.0)"), LICENSE),
+        ];
+        let last = links.len() - 1;
+        let mut list = column![];
+        for (i, (label, url)) in links.into_iter().enumerate() {
+            if i > 0 {
+                list = list.push(row![
+                    Space::with_width(14),
+                    container(Space::new(Length::Fill, 1)).style(th::separator(p)).height(1),
+                ]);
+            }
+            list = list.push(
+                button(
+                    row![text(label).size(size::BODY).width(Length::Fill), glyph(Icon::External, 14.0, p.secondary)]
+                        .align_y(Alignment::Center),
+                )
+                .padding([8, 14])
+                .width(Length::Fill)
+                .style(th::row(p, i == 0, i == last))
+                .on_press(Message::Backend(Command::OpenUrl(url))),
+            );
+        }
+        container(list).style(th::card(p)).into()
     }
 
     fn update_status(&self) -> String {
@@ -1405,17 +1563,28 @@ impl App {
             ]
             .spacing(12)
             .align_y(Alignment::Center),
-            grouped(info.into()),
-            grouped(start_toggle.into()),
+        ]
+        .push_maybe(self.snap.failures.get(path).filter(|_| session.is_none()).map(|why| notice(failure_text(why), p.red)))
+        .push(grouped(info.into()))
+        .push(grouped(start_toggle.into()))
+        .push(
+            button(center(text(tr("Protokoll ansehen", "Show log")).size(size::SUB).font(th::MEDIUM)).height(32))
+                .width(Length::Fill)
+                .style(th::tinted(p.label))
+                .on_press(Message::OpenLog(Some(c.name.clone()))),
+        )
+        .push(
             button(center(text(connect_label).font(th::SEMIBOLD)).height(36))
                 .width(Length::Fill)
                 .style(move |t, s| connect_style(t, s))
                 .on_press(connect_msg),
-            {
+        )
+        .push({
                 let mut r = row![].spacing(8);
                 if c.kind == Kind::OpenVpn {
                     r = r.push(
                         button(center(text(tr("Passwörter vergessen", "Forget passwords")).size(size::SUB).font(th::MEDIUM)).height(32))
+                            .padding([0, 4])
                             .width(Length::Fill)
                             .style(th::tinted(p.orange))
                             .on_press(Message::Backend(Command::ForgetSecrets(c.path.clone()))),
@@ -1427,8 +1596,7 @@ impl App {
                         .style(th::tinted(p.red))
                         .on_press(Message::AskRemove(c.path.clone())),
                 )
-            },
-        ]
+        })
         .spacing(12)
         .into()
     }
@@ -1517,6 +1685,23 @@ fn stat<'a>(icon: Icon, label: &'a str, value: String, c: Color, p: Palette) -> 
     .into()
 }
 
+/// What went wrong, in a tinted box.
+fn notice<'a>(message: String, c: Color) -> Element<'a, Message> {
+    container(text(message).size(size::SUB))
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(th::alpha(c, 0.14).into()),
+            border: iced::Border { radius: 10.0.into(), ..Default::default() },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn failure_text(why: &str) -> String {
+    if why.is_empty() { tr("Verbindung fehlgeschlagen", "Connection failed").into() } else { why.into() }
+}
+
 fn action<'a>(icon: Icon, label: &'a str, c: Color, msg: Message) -> Element<'a, Message> {
     button(
         center(
@@ -1586,21 +1771,6 @@ fn fmt_clock(ts: i64) -> String {
 
 // --- formatting  ---------------------------------------------------
 
-fn fmt_bytes(b: i64) -> String {
-    let b = b.max(0) as f64;
-    let (v, unit) = if b >= 1e9 {
-        (b / 1e9, "GB")
-    } else if b >= 1e6 {
-        (b / 1e6, "MB")
-    } else if b >= 1e3 {
-        (b / 1e3, "KB")
-    } else {
-        return format!("{} B", b as u64);
-    };
-    let s = if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") };
-    if crate::lang::german() { format!("{} {unit}", s.replace('.', ",")) } else { format!("{s} {unit}") }
-}
-
 fn fmt_duration(secs: u64) -> String {
     let (h, m, s) = (secs / 3600, (secs / 60) % 60, secs % 60);
     if h > 0 {
@@ -1659,16 +1829,26 @@ fn fmt_date(ts: u64) -> String {
 #[cfg(debug_assertions)]
 mod demo {
     use super::*;
+    use crate::diagnosis::{Link, Problem};
 
     fn mode() -> String {
         std::env::var("MONKEY_DEMO").unwrap_or_default()
+    }
+
+    /// A server that stays silent, or one that is connected.
+    fn demo_link(minor: u32) -> Link {
+        let server = "vpn.example.org:1194 (UDP)".to_string();
+        if minor == minor::CONN_CONNECTED {
+            return Link { attempt: 1, server, step: Step::Up, problem: None };
+        }
+        Link { attempt: 3, step: Step::Contacting, problem: Some(Problem::NoAnswer(server.clone())), server }
     }
 
     pub fn snapshot(s: Arc<Snapshot>) -> Arc<Snapshot> {
         let m = mode();
         let minor = match m.trim_end_matches("-wg") {
             "hero" | "details" => minor::CONN_CONNECTED,
-            "busy" => minor::CONN_CONNECTING,
+            "busy" | "log" => minor::CONN_CONNECTING,
             "creds" => minor::CFG_REQUIRE_USER,
             "update" => {
                 let mut snap = (*s).clone();
@@ -1679,6 +1859,7 @@ mod demo {
         };
         let want = if m.ends_with("-wg") { "Homeserver" } else { tr("Zentrale", "Head office") };
         let Some(c) = s.configs.iter().find(|c| c.name == want).or(s.configs.first()) else { return s };
+        let busy = minor == minor::CONN_CONNECTING;
         let mut snap = (*s).clone();
         snap.sessions = vec![SessionInfo {
             kind: c.kind,
@@ -1686,9 +1867,12 @@ mod demo {
             config_path: c.path.clone(),
             name: c.name.clone(),
             status: Status { major: major::CONNECTION, minor, message: String::new() },
-            bytes_in: 48_734_221,
-            bytes_out: 3_912_004,
-            created: now() - 4000,
+            bytes_in: if busy { 0 } else { 48_734_221 },
+            bytes_out: if busy { 294 } else { 3_912_004 },
+            packets_in: if busy { 0 } else { 41_877 },
+            packets_out: if busy { 21 } else { 18_302 },
+            link: demo_link(minor),
+            created: if busy { now() - 27 } else { now() - 4000 },
             connected_since: Some(now() - 3742),
             device: "tun0".into(),
         }];
@@ -1702,19 +1886,20 @@ mod demo {
         let t = now() as i64 - 120;
         let started = trf!("{APP_NAME} {APP_VERSION} gestartet · OpenVPN3 v27.1", "{APP_NAME} {APP_VERSION} started · OpenVPN3 v27.1");
         let office = tr("Zentrale", "Head office");
+        let no_answer = demo_link(minor::CONN_CONNECTING).problem.map(|p| p.text()).unwrap_or_default();
         let lines: [(&str, LogLevel, &str); 12] = [
             (LOG_SOURCE, LogLevel::Info, &started),
             (office, LogLevel::Info, tr("Verbindung wird aufgebaut", "Connecting")),
-            (office, LogLevel::Info, tr("Status: Anmeldung erforderlich – Username/password credentials needed", "Status: Sign-in needed – Username/password credentials needed")),
-            (office, LogLevel::Info, tr("Zugangsdaten werden abgefragt", "Asking for credentials")),
             (office, LogLevel::Info, tr("Status: Verbinden …", "Status: Connecting …")),
-            (office, LogLevel::Info, "Contacting 203.0.113.10:1194 via UDP"),
-            (office, LogLevel::Debug, "TLS: Initial packet from [AF_INET]203.0.113.10:1194"),
-            (office, LogLevel::Info, "Peer Info: IV_VER=3.10 IV_PLAT=linux IV_NCP=2"),
-            (office, LogLevel::Warn, "WARNING: 'link-mtu' is used inconsistently"),
-            (office, LogLevel::Info, "Connected via UDPv4 · tun0 10.8.0.6/24"),
-            (office, LogLevel::Info, tr("Status: Verbunden", "Status: Connected")),
-            (LOG_SOURCE, LogLevel::Error, tr("Import fehlgeschlagen: Datei ist kein OpenVPN-Profil", "Import failed: file is not an OpenVPN profile")),
+            (office, LogLevel::Debug, "Contacting vpn.example.org:1194 via UDP"),
+            (office, LogLevel::Debug, "Waiting for server response"),
+            (office, LogLevel::Info, tr("Gelesen: 0 Pakete (0 B) · Geschrieben: 9 Pakete (126 B)", "Read: 0 packets (0 B) · Written: 9 packets (126 B)")),
+            (office, LogLevel::Debug, "Server poll timeout, trying next remote entry..."),
+            (office, LogLevel::Warn, &no_answer),
+            (office, LogLevel::Debug, "Resolving"),
+            (office, LogLevel::Debug, "Contacting vpn.example.org:1194 via UDP"),
+            (office, LogLevel::Debug, "Waiting for server response"),
+            (office, LogLevel::Info, tr("Gelesen: 0 Pakete (0 B) · Geschrieben: 21 Pakete (294 B)", "Read: 0 packets (0 B) · Written: 21 packets (294 B)")),
         ];
         for (i, (src, level, text)) in lines.into_iter().enumerate() {
             app.log.push_back(LogEntry { ts: t + i as i64 * 3, source: src.into(), level, text: text.into() });

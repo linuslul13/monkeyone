@@ -1,10 +1,11 @@
 [package]
 name = "monkeyone"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "MonkeyOne: tray app for OpenVPN and WireGuard"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/linuslul13/monkeyone"
+homepage = "https://monkeyone.de"
 
 [[bin]]
 name = "monkeyone"

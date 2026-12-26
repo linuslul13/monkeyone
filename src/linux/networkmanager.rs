@@ -109,6 +109,8 @@ pub struct WgProfile {
     /// Import time if MonkeyOne created it, else 0.
     pub imported: u64,
     pub ours: bool,
+    /// Address of the first peer that has one.
+    pub endpoint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +131,15 @@ fn s_str(s: &NmSettings, group: &str, key: &str) -> Option<String> {
         Value::Str(v) => Some(v.to_string()),
         _ => None,
     }
+}
+
+fn endpoint(s: &NmSettings) -> String {
+    s.get("wireguard")
+        .and_then(|g| g.get("peers"))
+        .and_then(|v| v.try_clone().ok())
+        .and_then(|v| Vec::<HashMap<String, OwnedValue>>::try_from(v).ok())
+        .and_then(|peers| peers.iter().find_map(|p| openvpn::prop_str(p, "endpoint")))
+        .unwrap_or_default()
 }
 
 pub async fn profiles(c: &Connection) -> zbus::Result<Vec<WgProfile>> {
@@ -156,6 +167,7 @@ pub async fn profiles(c: &Connection) -> zbus::Result<Vec<WgProfile>> {
             interface: s_str(&s, "connection", "interface-name").unwrap_or_default(),
             last_used,
             ours: imported.is_some(),
+            endpoint: endpoint(&s),
             imported: imported.and_then(|t| t.parse().ok()).unwrap_or(0),
         })
     }))
@@ -198,10 +210,18 @@ pub async fn active(c: &Connection) -> zbus::Result<Vec<WgActive>> {
     Ok(all.into_iter().flatten().collect())
 }
 
-/// Traffic counters of a network interface (rx, tx).
-pub fn interface_bytes(iface: &str) -> (i64, i64) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Traffic {
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub packets_in: i64,
+    pub packets_out: i64,
+}
+
+/// Traffic counters of a network interface.
+pub fn traffic(iface: &str) -> Traffic {
     if iface.is_empty() || iface.contains('/') {
-        return (0, 0);
+        return Traffic::default();
     }
     let read = |f: &str| {
         std::fs::read_to_string(format!("/sys/class/net/{iface}/statistics/{f}"))
@@ -209,7 +229,12 @@ pub fn interface_bytes(iface: &str) -> (i64, i64) {
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(0)
     };
-    (read("rx_bytes"), read("tx_bytes"))
+    Traffic {
+        bytes_in: read("rx_bytes"),
+        bytes_out: read("tx_bytes"),
+        packets_in: read("rx_packets"),
+        packets_out: read("tx_packets"),
+    }
 }
 
 // --- actions ------------------------------------------------------------------------
@@ -481,7 +506,7 @@ mod nm_tests {
         for _ in 0..20 {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             if let Some(a) = active(&c).await.unwrap().into_iter().find(|a| a.path == ac) {
-                println!("state {} iface {} bytes {:?}", a.state, a.interface, interface_bytes(&a.interface));
+                println!("state {} iface {} bytes {:?}", a.state, a.interface, traffic(&a.interface));
                 if a.state == ac_state::ACTIVATED {
                     ok = true;
                     break;
