@@ -121,6 +121,11 @@ GitHub Actions builds and tests all packages for every pull request and installs
 and Fedora. When `Cargo.toml` on `main` has a new version, it is released automatically. The release notes are in
 `docs/releases/`.
 
+## Made with the help of AI
+
+MonkeyOne was made with the help of AI. The ideas, the decisions and the everyday testing come from a human.
+Every version is checked automatically on Debian, Ubuntu and Fedora, and all of the code is open.
+
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
