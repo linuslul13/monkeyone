@@ -37,7 +37,6 @@ sudo dnf install openvpn3-client
 For Debian 12 and Ubuntu 24.04, follow the [OpenVPN wiki](https://community.openvpn.net/openvpn/wiki/OpenVPN3Linux).
 WireGuard profiles run through NetworkManager and don't need it.
 
-If `openvpn3-indicator` is installed, MonkeyOne replaces it and takes over its saved passwords.
 MonkeyOne starts in the tray from your next login, or right away from the app menu.
 
 ## Usage
