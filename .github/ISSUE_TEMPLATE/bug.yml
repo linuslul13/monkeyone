@@ -1,0 +1,36 @@
+name: Bug report
+description: Something does not work.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: You find it under "About MonkeyOne".
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution and desktop
+      placeholder: Fedora 45, KDE
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: VPN
+      options: [OpenVPN, WireGuard, Both]
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Please remove private addresses first.
+      render: text

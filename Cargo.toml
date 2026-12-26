@@ -1,0 +1,75 @@
+[package]
+name = "monkeyone"
+version = "1.0.0"
+edition = "2021"
+description = "MonkeyOne: tray app for OpenVPN and WireGuard"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/linuslul13/monkeyone"
+
+[[bin]]
+name = "monkeyone"
+path = "src/main.rs"
+
+[dependencies]
+iced = { version = "=0.13.1", features = ["tokio", "svg", "advanced"] }
+tokio = { version = "1", features = ["full"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "5"
+resvg = "0.42"
+log = "0.4"
+env_logger = "0.11"
+# Linux: tray, D-Bus, passwords, notifications, file picker
+ksni = "0.3.1"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+secret-service = { version = "5", features = ["rt-tokio-crypto-rust"] }
+notify-rust = { version = "~4.11", default-features = false, features = ["z"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls", "platform-verifier"] }
+serde_json = "1.0.157"
+sha2 = "0.11"
+
+[profile.release]
+lto = "thin"
+strip = true
+opt-level = 3
+
+# Debian package: cargo deb --locked (packaging/build-deb.sh)
+[package.metadata.deb]
+name = "monkeyone"
+maintainer = "Linus <97615041+linuslul13@users.noreply.github.com>"
+section = "net"
+extended-description = """\
+MonkeyOne is a tray application for VPNs. It
+connects OpenVPN profiles through OpenVPN 3 Linux, including two-factor
+prompts, and WireGuard profiles through NetworkManager."""
+# Most libraries are loaded at run time (winit / wgpu), so $auto cannot see them.
+depends = "$auto, ca-certificates, libxkbcommon0, libwayland-client0, libwayland-egl1, libegl1, hicolor-icon-theme"
+# openvpn3-client is recommended, not required: not every release has it without
+# OpenVPN's own repository, and WireGuard works without it.
+recommends = "openvpn3-client, network-manager, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, mesa-vulkan-drivers, xdg-desktop-portal, gnome-keyring | kwalletmanager | keepassxc, xdg-utils"
+conflicts = "openvpn3-indicator"
+replaces = "openvpn3-indicator"
+conf-files = ["/etc/xdg/autostart/monkeyone.desktop"]
+assets = [
+    ["target/release/monkeyone", "usr/bin/monkeyone", "755"],
+    ["assets/monkeyone.desktop", "usr/share/applications/monkeyone.desktop", "644"],
+    ["assets/monkeyone-autostart.desktop", "etc/xdg/autostart/monkeyone.desktop", "644"],
+    ["assets/monkeyone.svg", "usr/share/icons/hicolor/scalable/apps/monkeyone.svg", "644"],
+    ["assets/icons/16x16/monkeyone.png", "usr/share/icons/hicolor/16x16/apps/monkeyone.png", "644"],
+    ["assets/icons/22x22/monkeyone.png", "usr/share/icons/hicolor/22x22/apps/monkeyone.png", "644"],
+    ["assets/icons/24x24/monkeyone.png", "usr/share/icons/hicolor/24x24/apps/monkeyone.png", "644"],
+    ["assets/icons/32x32/monkeyone.png", "usr/share/icons/hicolor/32x32/apps/monkeyone.png", "644"],
+    ["assets/icons/48x48/monkeyone.png", "usr/share/icons/hicolor/48x48/apps/monkeyone.png", "644"],
+    ["assets/icons/64x64/monkeyone.png", "usr/share/icons/hicolor/64x64/apps/monkeyone.png", "644"],
+    ["assets/icons/128x128/monkeyone.png", "usr/share/icons/hicolor/128x128/apps/monkeyone.png", "644"],
+    ["assets/icons/256x256/monkeyone.png", "usr/share/icons/hicolor/256x256/apps/monkeyone.png", "644"],
+    ["assets/fonts/Inter-LICENSE.txt", "usr/share/doc/monkeyone/Inter-LICENSE.txt", "644"],
+    ["README.md", "usr/share/doc/monkeyone/README.md", "644"],
+]
+
+[patch.crates-io]
+iced_tiny_skia = { path = "patches/iced_tiny_skia" }

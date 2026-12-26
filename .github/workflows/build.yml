@@ -1,0 +1,116 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/screenshots/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - name: Check the desktop files
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq desktop-file-utils
+          desktop-file-validate assets/*.desktop
+
+  deb:
+    runs-on: ubuntu-latest
+    # Oldest supported release, its glibc is the minimum for the package
+    container: debian:12
+    steps:
+      - run: apt-get update -q && apt-get install -yq --no-install-recommends ca-certificates curl gcc git libc6-dev dpkg-dev
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-deb --locked --version 3.8.0
+      - run: packaging/build-deb.sh
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb
+          path: target/debian/*.deb
+          if-no-files-found: error
+
+  rpm:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - run: dnf install -yq cargo rust gcc git rpm-build desktop-file-utils python3 tar xz findutils
+      - uses: actions/checkout@v7
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: packaging/build-rpm.sh
+        shell: bash
+      - name: Collect packages
+        run: mkdir out && cp "$(rpm --eval %_topdir)"/RPMS/*/*.rpm "$(rpm --eval %_topdir)"/SRPMS/*.rpm out/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rpm
+          path: out/*.rpm
+          if-no-files-found: error
+
+  install:
+    needs: [deb, rpm]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:12", kind: deb }
+          - { image: "debian:13", kind: deb }
+          - { image: "ubuntu:24.04", kind: deb }
+          - { image: "fedora:latest", kind: rpm }
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.kind }}
+          path: pkg
+      - name: Install and start in ${{ matrix.image }}
+        run: |
+          if [ "${{ matrix.kind }}" = deb ]; then
+            cmd='apt-get update -q && apt-get install -yq --no-install-recommends /pkg/*.deb'
+          else
+            cmd='dnf install -yq --setopt=install_weak_deps=False $(ls /pkg/*.rpm | grep -v src.rpm)'
+          fi
+          docker run --rm -v "$PWD/pkg:/pkg:ro" "${{ matrix.image }}" sh -c "$cmd && monkeyone --version"
+
+  # Publishes the version from Cargo.toml once it reaches main, unless it is out already
+  release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [test, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: pkg
+          pattern: "{deb,rpm}"
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tags=$(gh release list --limit 100 --json tagName --jq '.[].tagName')
+          if grep -qxF "v$version" <<< "$tags"; then echo "v$version is already released"; exit 0; fi
+          (cd pkg && sha256sum -- * > SHA256SUMS)
+          notes="docs/releases/$version.md"
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          gh release create "v$version" pkg/* --target "$GITHUB_SHA" --title "MonkeyOne $version" "$@"

@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=MonkeyOne
+GenericName=VPN
+Comment=Manage OpenVPN and WireGuard connections
+Comment[de]=OpenVPN- und WireGuard-Verbindungen verwalten
+Exec=monkeyone %f
+Icon=monkeyone
+Terminal=false
+Categories=Network;
+Keywords=vpn;openvpn;openvpn3;wireguard;tunnel;monkeyone;
+MimeType=application/x-openvpn-profile;
+StartupWMClass=monkeyone
+SingleMainWindow=true
+Actions=Show;
+
+[Desktop Action Show]
+Name=Open window
+Name[de]=Fenster öffnen
+Exec=monkeyone --show

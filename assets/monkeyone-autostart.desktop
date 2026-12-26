@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MonkeyOne
+Comment=OpenVPN and WireGuard tray
+Exec=monkeyone --hidden
+Icon=monkeyone
+Terminal=false
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
