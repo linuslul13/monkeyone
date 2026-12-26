@@ -1,6 +1,11 @@
 //! The backend worker: talks to OpenVPN3 over the system bus, owns the tray
 //! icon, secret storage, notifications and settings. Runs on its own tokio
 //! runtime; the UI talks to it through `bridge`.
+//!
+//! The order of steps when an OpenVPN session changes its status (`on_status`,
+//! `request_credentials`) follows openvpn3-indicator, Copyright (C) 2024 Grzegorz
+//! Gutowski, AGPL-3.0-or-later, https://github.com/OpenVPN/openvpn3-indicator.
+//! It was written anew in Rust and extended.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -676,7 +681,7 @@ impl Backend {
         }
     }
 
-    // --- status handling (mirrors the Python indicator's state machine) ------
+    // --- status handling -------------------------------------------------------
 
     async fn on_status_signal(&mut self, msg: zbus::Message) {
         let Some(path) = msg.header().path().map(|p| p.to_string()) else { return };
@@ -1207,7 +1212,7 @@ impl Backend {
             let obj = mgr.import(name, &text, false, true).await?;
             let cfg = openvpn::config(&self.sys, obj.as_str()).await?;
             if self.manager_version > 20 {
-                let _ = cfg.add_tag(&format!("system:{SYSTEM_TAG}")).await;
+                let _ = cfg.add_tag(&format!("system:{APP_ID}")).await;
             }
             if self.manager_version >= 22 {
                 if let Err(e) = cfg.validate().await {

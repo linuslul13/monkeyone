@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           monkeyone
-Version:        1.0.2
+Version:        1.0.3
 Release:        1%{?dist}
 Summary:        Tray app for OpenVPN and WireGuard tunnels
 
@@ -40,17 +40,16 @@ Recommends:     xdg-desktop-portal
 Recommends:     (gnome-keyring or kwalletmanager or keepassxc)
 Recommends:     xdg-utils
 
-# Replaces the Python indicator (both would answer the same sessions)
-Obsoletes:      openvpn3-indicator < 2
+# Both would answer the password prompts of the same OpenVPN sessions
+Conflicts:      openvpn3-indicator
 
 %description
 MonkeyOne is a tray application for VPNs,
 written in Rust. It lists your OpenVPN3 profiles, connects and disconnects
 them, asks for credentials (optionally stored in the Secret Service
 keyring), shows live traffic statistics and a connection log, and can
-connect automatically at login. Passwords stored by openvpn3-indicator
-are reused. WireGuard profiles (wg-quick files) are imported into and
-managed through NetworkManager.
+connect automatically at login. WireGuard profiles (wg-quick files) are
+imported into and managed through NetworkManager.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -99,6 +98,9 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/%{name}.desktop
 %config(noreplace) %{_sysconfdir}/xdg/autostart/%{name}.desktop
 
 %changelog
+* Sat Dec 26 2026 Linus <97615041+linuslul13@users.noreply.github.com> - 1.0.3-1
+- Passwords are saved under the name MonkeyOne
+
 * Sat Dec 26 2026 Linus <97615041+linuslul13@users.noreply.github.com> - 1.0.2-1
 - Window no longer freezes on NVIDIA with Wayland, clearer update search
 

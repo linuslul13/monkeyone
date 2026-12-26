@@ -11,12 +11,8 @@ pub const APP_NAME: &str = "MonkeyOne";
 /// Name of the app itself in the log, next to the profile names.
 pub const LOG_SOURCE: &str = "App";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Secret-storage attribute kept identical to the Python openvpn3-indicator,
-/// so passwords saved there keep working.
-pub const SECRET_APPLICATION: &str = "openvpn3-indicator";
-pub const SECRET_DESCRIPTION: &str = "OpenVPN3 Indicator";
-/// System tag applied to imported profiles (same as the Python indicator).
-pub const SYSTEM_TAG: &str = "openvpn3-indicator";
+/// Up to version 1.0.2, passwords were saved under this name. They stay readable.
+pub const OLD_SECRET_APPLICATION: &str = "openvpn3-indicator";
 
 /// What runs the connections, for texts in the UI.
 pub const OPENVPN_SERVICE: &str = "OpenVPN3";

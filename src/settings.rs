@@ -1,5 +1,4 @@
 //! Tiny persistent settings file (~/.config/monkeyone/settings.toml).
-//! On first run the values are migrated from the Python indicator's GSettings.
 
 use std::path::PathBuf;
 
@@ -7,8 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::APP_ID;
 
-/// Startup action, same encoding as the Python indicator:
-/// `""` = nothing, `"RESTART"` = last used profile, `"STARTNAME:<name>"`.
+/// Startup action: `""` = nothing, `"RESTART"` = last used profile, `"STARTNAME:<name>"`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default)]
@@ -89,9 +87,9 @@ impl Settings {
             }
             return s;
         }
-        let migrated = Self::from_gsettings().unwrap_or_default();
-        migrated.save();
-        migrated
+        let s = Settings::default();
+        s.save();
+        s
     }
 
     pub fn save(&self) {
@@ -104,25 +102,5 @@ impl Settings {
                 log::warn!("Could not write settings: {e}");
             }
         }
-    }
-
-    fn from_gsettings() -> Option<Self> {
-        let get = |key: &str| -> Option<String> {
-            let out = std::process::Command::new("gsettings")
-                .args(["get", "net.openvpn.openvpn3_indicator", key])
-                .output()
-                .ok()?;
-            if !out.status.success() {
-                return None;
-            }
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            Some(s.trim_matches('\'').to_string())
-        };
-        Some(Settings {
-            startup: get("startup-action")?,
-            most_recent_config: get("most-recent-configuration-id").unwrap_or_default(),
-            wireguard: Default::default(),
-            app: Default::default(),
-        })
     }
 }
